@@ -16,6 +16,14 @@ from pdf2zh_next.config.translate_engine_model import TRANSLATION_ENGINE_SETTING
 
 log = logging.getLogger(__name__)
 
+DEFAULT_LLM_BATCH_MAX_SOURCE_TOKENS = 200
+DEFAULT_LLM_BATCH_MAX_PARAGRAPHS = 5
+DEFAULT_LLM_BATCH_SCOPE = "page"
+DEFAULT_LLM_FALLBACK_MODE = "single"
+DEFAULT_LLM_SHORT_TEXT_FALLBACK_MAX_INPUT_TOKENS = 0
+LLM_BATCH_SCOPES = {"page", "document"}
+LLM_FALLBACK_MODES = {"single", "batch_retry"}
+
 # Very Important!
 # Only the following fields can be used for Field:
 # default
@@ -126,6 +134,30 @@ class TranslationSettings(BaseModel):
     primary_font_family: str | None = Field(
         default=None,
         description="Override primary font family for translated text. Choices: 'serif' for serif fonts, 'sans-serif' for sans-serif fonts, 'script' for script/italic fonts. If not specified, uses automatic font selection based on original text properties.",
+    )
+    llm_batch_max_source_tokens: int = Field(
+        default=DEFAULT_LLM_BATCH_MAX_SOURCE_TOKENS,
+        description="Maximum source-token threshold before flushing one BabelDOC LLM-only translation batch.",
+    )
+    llm_batch_max_paragraphs: int = Field(
+        default=DEFAULT_LLM_BATCH_MAX_PARAGRAPHS,
+        description="Maximum paragraph-count threshold before flushing one BabelDOC LLM-only translation batch.",
+    )
+    llm_max_concurrent_requests: int | None = Field(
+        default=None,
+        description="Optional maximum number of concurrent BabelDOC LLM requests. Leave unset to preserve provider defaults.",
+    )
+    llm_batch_scope: str = Field(
+        default=DEFAULT_LLM_BATCH_SCOPE,
+        description="BabelDOC LLM batch scope. Use 'page' for upstream-compatible page batches or 'document' for cross-page batches.",
+    )
+    llm_fallback_mode: str = Field(
+        default=DEFAULT_LLM_FALLBACK_MODE,
+        description="BabelDOC LLM fallback mode. Use 'single' for per-paragraph fallback or 'batch_retry' for one JSON batch retry before fallback.",
+    )
+    llm_short_text_fallback_max_input_tokens: int = Field(
+        default=DEFAULT_LLM_SHORT_TEXT_FALLBACK_MAX_INPUT_TOKENS,
+        description="Accept safe short LLM outputs without fallback when input token count is at or below this threshold. Set 0 to disable.",
     )
 
 
@@ -387,6 +419,35 @@ class SettingsModel(BaseModel):
 
         if self.translation.min_text_length < 0:
             raise ValueError("min_text_length must be greater than or equal to 0")
+
+        if self.translation.llm_batch_max_source_tokens < 1:
+            raise ValueError("llm_batch_max_source_tokens must be greater than 0")
+
+        if self.translation.llm_batch_max_paragraphs < 1:
+            raise ValueError("llm_batch_max_paragraphs must be greater than 0")
+
+        if (
+            self.translation.llm_max_concurrent_requests is not None
+            and self.translation.llm_max_concurrent_requests < 1
+        ):
+            raise ValueError("llm_max_concurrent_requests must be greater than 0")
+
+        if self.translation.llm_batch_scope not in LLM_BATCH_SCOPES:
+            raise ValueError(
+                "llm_batch_scope must be one of: "
+                f"{', '.join(sorted(LLM_BATCH_SCOPES))}"
+            )
+
+        if self.translation.llm_fallback_mode not in LLM_FALLBACK_MODES:
+            raise ValueError(
+                "llm_fallback_mode must be one of: "
+                f"{', '.join(sorted(LLM_FALLBACK_MODES))}"
+            )
+
+        if self.translation.llm_short_text_fallback_max_input_tokens < 0:
+            raise ValueError(
+                "llm_short_text_fallback_max_input_tokens must be greater than or equal to 0"
+            )
 
         if self.report_interval < 0.05:
             raise ValueError("report_interval must be greater than or equal to 0.05")

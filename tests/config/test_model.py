@@ -68,6 +68,12 @@ class TestTranslationSettings:
         assert settings.output is None
         assert settings.qps == 4
         assert settings.ignore_cache is False
+        assert settings.llm_batch_max_source_tokens == 200
+        assert settings.llm_batch_max_paragraphs == 5
+        assert settings.llm_max_concurrent_requests is None
+        assert settings.llm_batch_scope == "page"
+        assert settings.llm_fallback_mode == "single"
+        assert settings.llm_short_text_fallback_max_input_tokens == 0
 
     def test_custom_values(self, tmp_path):
         """Test setting custom values"""
@@ -78,6 +84,12 @@ class TestTranslationSettings:
             output=str(tmp_path),
             qps=10,
             ignore_cache=True,
+            llm_batch_max_source_tokens=4000,
+            llm_batch_max_paragraphs=20,
+            llm_max_concurrent_requests=1,
+            llm_batch_scope="document",
+            llm_fallback_mode="batch_retry",
+            llm_short_text_fallback_max_input_tokens=2,
         )
         assert settings.min_text_length == 10
         assert settings.lang_in == "fr"
@@ -85,6 +97,52 @@ class TestTranslationSettings:
         assert settings.output == str(tmp_path)
         assert settings.qps == 10
         assert settings.ignore_cache is True
+        assert settings.llm_batch_max_source_tokens == 4000
+        assert settings.llm_batch_max_paragraphs == 20
+        assert settings.llm_max_concurrent_requests == 1
+        assert settings.llm_batch_scope == "document"
+        assert settings.llm_fallback_mode == "batch_retry"
+        assert settings.llm_short_text_fallback_max_input_tokens == 2
+
+    @pytest.mark.parametrize(
+        ("translation", "message"),
+        [
+            (
+                {"llm_batch_max_source_tokens": 0},
+                "llm_batch_max_source_tokens must be greater than 0",
+            ),
+            (
+                {"llm_batch_max_paragraphs": 0},
+                "llm_batch_max_paragraphs must be greater than 0",
+            ),
+            (
+                {"llm_max_concurrent_requests": 0},
+                "llm_max_concurrent_requests must be greater than 0",
+            ),
+            (
+                {"llm_batch_scope": "section"},
+                "llm_batch_scope must be one of",
+            ),
+            (
+                {"llm_fallback_mode": "always"},
+                "llm_fallback_mode must be one of",
+            ),
+            (
+                {"llm_short_text_fallback_max_input_tokens": -1},
+                "llm_short_text_fallback_max_input_tokens must be greater than or equal to 0",
+            ),
+        ],
+    )
+    def test_invalid_llm_batch_limits(self, translation, message):
+        """Test LLM batch limit validation"""
+        settings = CLIEnvSettingsModel(
+            openai=True,
+            openai_detail={"openai_api_key": "test-key"},
+            translation=translation,
+        ).to_settings_model()
+
+        with pytest.raises(ValueError, match=message):
+            settings.validate_settings()
 
 
 class TestPDFSettings:

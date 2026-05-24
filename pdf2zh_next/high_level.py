@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import logging
 import logging.handlers
 import multiprocessing
@@ -21,6 +22,11 @@ from babeldoc.glossary import Glossary
 from babeldoc.main import create_progress_handler
 from rich.logging import RichHandler
 
+from pdf2zh_next.config.model import DEFAULT_LLM_BATCH_MAX_PARAGRAPHS
+from pdf2zh_next.config.model import DEFAULT_LLM_BATCH_MAX_SOURCE_TOKENS
+from pdf2zh_next.config.model import DEFAULT_LLM_BATCH_SCOPE
+from pdf2zh_next.config.model import DEFAULT_LLM_FALLBACK_MODE
+from pdf2zh_next.config.model import DEFAULT_LLM_SHORT_TEXT_FALLBACK_MAX_INPUT_TOKENS
 from pdf2zh_next.config.model import SettingsModel
 from pdf2zh_next.translator import get_term_translator
 from pdf2zh_next.translator import get_translator
@@ -106,6 +112,16 @@ class SubprocessCrashError(TranslationError):
 
 
 logger = logging.getLogger(__name__)
+
+BABELDOC_LLM_BATCH_LIMIT_FIELDS = {
+    "llm_batch_max_source_tokens",
+    "llm_batch_max_paragraphs",
+}
+BABELDOC_LLM_BATCH_OPTION_FIELDS = {
+    "llm_batch_scope",
+    "llm_fallback_mode",
+    "llm_short_text_fallback_max_input_tokens",
+}
 
 
 def _translate_wrapper(
@@ -528,6 +544,89 @@ def _get_glossaries(settings: SettingsModel) -> list[Glossary] | None:
     return glossaries
 
 
+def _babeldoc_config_supports_parameters(parameter_names: set[str]) -> bool:
+    parameters = inspect.signature(BabelDOCConfig).parameters
+    if any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return True
+    return parameter_names.issubset(parameters)
+
+
+def _babeldoc_config_supports_llm_batch_limits() -> bool:
+    return _babeldoc_config_supports_parameters(BABELDOC_LLM_BATCH_LIMIT_FIELDS)
+
+
+def _babeldoc_config_supports_llm_batch_options() -> bool:
+    return _babeldoc_config_supports_parameters(BABELDOC_LLM_BATCH_OPTION_FIELDS)
+
+
+def _babeldoc_config_supports_llm_concurrency_limit() -> bool:
+    return _babeldoc_config_supports_parameters({"llm_max_concurrent_requests"})
+
+
+def _babeldoc_llm_kwargs(settings: SettingsModel) -> dict[str, object]:
+    kwargs = {
+        "llm_batch_max_source_tokens": settings.translation.llm_batch_max_source_tokens,
+        "llm_batch_max_paragraphs": settings.translation.llm_batch_max_paragraphs,
+    }
+    if _babeldoc_config_supports_llm_batch_limits():
+        batch_kwargs = kwargs
+    else:
+        if (
+            kwargs["llm_batch_max_source_tokens"]
+            == DEFAULT_LLM_BATCH_MAX_SOURCE_TOKENS
+            and kwargs["llm_batch_max_paragraphs"]
+            == DEFAULT_LLM_BATCH_MAX_PARAGRAPHS
+        ):
+            batch_kwargs = {}
+        else:
+            raise ValueError(
+                "Installed BabelDOC TranslationConfig does not support LLM batch sizing; "
+                "install a BabelDOC build with llm_batch_max_source_tokens and "
+                "llm_batch_max_paragraphs support."
+            )
+
+    option_kwargs = {
+        "llm_batch_scope": settings.translation.llm_batch_scope,
+        "llm_fallback_mode": settings.translation.llm_fallback_mode,
+        "llm_short_text_fallback_max_input_tokens": (
+            settings.translation.llm_short_text_fallback_max_input_tokens
+        ),
+    }
+    option_defaults = {
+        "llm_batch_scope": DEFAULT_LLM_BATCH_SCOPE,
+        "llm_fallback_mode": DEFAULT_LLM_FALLBACK_MODE,
+        "llm_short_text_fallback_max_input_tokens": (
+            DEFAULT_LLM_SHORT_TEXT_FALLBACK_MAX_INPUT_TOKENS
+        ),
+    }
+    if _babeldoc_config_supports_llm_batch_options():
+        batch_kwargs.update(option_kwargs)
+    elif any(
+        option_kwargs[name] != option_defaults[name] for name in option_kwargs
+    ):
+        raise ValueError(
+            "Installed BabelDOC TranslationConfig does not support LLM batch "
+            "scope/fallback options; install a BabelDOC build with "
+            "llm_batch_scope, llm_fallback_mode, and "
+            "llm_short_text_fallback_max_input_tokens support."
+        )
+
+    concurrency = settings.translation.llm_max_concurrent_requests
+    if _babeldoc_config_supports_llm_concurrency_limit():
+        if concurrency is not None:
+            batch_kwargs["llm_max_concurrent_requests"] = concurrency
+        return batch_kwargs
+    if concurrency is None:
+        return batch_kwargs
+    raise ValueError(
+        "Installed BabelDOC TranslationConfig does not support LLM request concurrency "
+        "limits; install a BabelDOC build with llm_max_concurrent_requests support."
+    )
+
+
 def create_babeldoc_config(settings: SettingsModel, file: Path) -> BabelDOCConfig:
     if not isinstance(settings, SettingsModel):
         raise ValueError(f"{type(settings)} is not SettingsModel")
@@ -627,6 +726,7 @@ def create_babeldoc_config(settings: SettingsModel, file: Path) -> BabelDOCConfi
         # Term extraction translator (can be different from main translator)
         term_extraction_translator=term_extraction_translator,
         term_pool_max_workers=settings.translation.term_pool_max_workers,
+        **_babeldoc_llm_kwargs(settings),
     )
     return babeldoc_config
 
