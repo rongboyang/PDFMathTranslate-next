@@ -139,6 +139,17 @@ BABELDOC_LLM_BATCH_OPTION_FIELDS = {
     "llm_fallback_mode",
     "llm_short_text_fallback_max_input_tokens",
 }
+BABELDOC_LLM_TABLE_RESUME_OPTION_FIELDS = {
+    "llm_skip_table_like_fallback_lines",
+    "llm_accept_unchanged_finance_fragments",
+    "llm_checkpoint_resume_enabled",
+    "llm_checkpoint_dir",
+}
+BABELDOC_LLM_DENSE_REPORT_OPTION_FIELDS = {
+    "llm_dense_report_batch_max_paragraphs",
+    "llm_dense_report_min_table_like_fallback_lines",
+    "llm_dense_report_min_table_like_ratio",
+}
 
 
 def _translate_wrapper(
@@ -301,6 +312,13 @@ def _translate_wrapper(
                             ]
 
                         event["token_usage"] = token_usage
+                        translation_metrics = getattr(
+                            config,
+                            "translation_metrics",
+                            None,
+                        )
+                        if translation_metrics:
+                            event["translation_metrics"] = translation_metrics
                         pipe_progress_send.send(event)
                         break
                     pipe_progress_send.send(event)
@@ -612,6 +630,14 @@ def _babeldoc_config_supports_llm_concurrency_limit() -> bool:
     return _babeldoc_config_supports_parameters({"llm_max_concurrent_requests"})
 
 
+def _babeldoc_config_supports_table_resume_options() -> bool:
+    return _babeldoc_config_supports_parameters(BABELDOC_LLM_TABLE_RESUME_OPTION_FIELDS)
+
+
+def _babeldoc_config_supports_dense_report_options() -> bool:
+    return _babeldoc_config_supports_parameters(BABELDOC_LLM_DENSE_REPORT_OPTION_FIELDS)
+
+
 def _babeldoc_llm_kwargs(settings: SettingsModel) -> dict[str, object]:
     kwargs = {
         "llm_batch_max_source_tokens": settings.translation.llm_batch_max_source_tokens,
@@ -664,13 +690,72 @@ def _babeldoc_llm_kwargs(settings: SettingsModel) -> dict[str, object]:
     if _babeldoc_config_supports_llm_concurrency_limit():
         if concurrency is not None:
             batch_kwargs["llm_max_concurrent_requests"] = concurrency
-        return batch_kwargs
-    if concurrency is None:
-        return batch_kwargs
-    raise ValueError(
-        "Installed BabelDOC TranslationConfig does not support LLM request concurrency "
-        "limits; install a BabelDOC build with llm_max_concurrent_requests support."
-    )
+    elif concurrency is not None:
+        raise ValueError(
+            "Installed BabelDOC TranslationConfig does not support LLM request concurrency "
+            "limits; install a BabelDOC build with llm_max_concurrent_requests support."
+        )
+
+    table_resume_kwargs = {
+        "llm_skip_table_like_fallback_lines": (
+            settings.translation.llm_skip_table_like_fallback_lines
+        ),
+        "llm_accept_unchanged_finance_fragments": (
+            settings.translation.llm_accept_unchanged_finance_fragments
+        ),
+        "llm_checkpoint_resume_enabled": (
+            settings.translation.llm_checkpoint_resume_enabled
+        ),
+        "llm_checkpoint_dir": settings.translation.llm_checkpoint_dir,
+    }
+    table_resume_defaults = {
+        "llm_skip_table_like_fallback_lines": True,
+        "llm_accept_unchanged_finance_fragments": True,
+        "llm_checkpoint_resume_enabled": True,
+        "llm_checkpoint_dir": None,
+    }
+    if _babeldoc_config_supports_table_resume_options():
+        batch_kwargs.update(table_resume_kwargs)
+    elif any(
+        table_resume_kwargs[name] != table_resume_defaults[name]
+        for name in table_resume_kwargs
+    ):
+        raise ValueError(
+            "Installed BabelDOC TranslationConfig does not support LLM "
+            "table-skip/checkpoint options; install a BabelDOC build with "
+            "llm_skip_table_like_fallback_lines, "
+            "llm_accept_unchanged_finance_fragments, "
+            "llm_checkpoint_resume_enabled and llm_checkpoint_dir support."
+        )
+
+    dense_report_kwargs = {
+        "llm_dense_report_batch_max_paragraphs": (
+            settings.translation.llm_dense_report_batch_max_paragraphs
+        ),
+        "llm_dense_report_min_table_like_fallback_lines": (
+            settings.translation.llm_dense_report_min_table_like_fallback_lines
+        ),
+        "llm_dense_report_min_table_like_ratio": (
+            settings.translation.llm_dense_report_min_table_like_ratio
+        ),
+    }
+    dense_report_defaults = {
+        "llm_dense_report_batch_max_paragraphs": None,
+        "llm_dense_report_min_table_like_fallback_lines": 50,
+        "llm_dense_report_min_table_like_ratio": 0.25,
+    }
+    if _babeldoc_config_supports_dense_report_options():
+        batch_kwargs.update(dense_report_kwargs)
+    elif any(
+        dense_report_kwargs[name] != dense_report_defaults[name]
+        for name in dense_report_kwargs
+    ):
+        raise ValueError(
+            "Installed BabelDOC TranslationConfig does not support LLM "
+            "dense-report batch options; install a BabelDOC build with "
+            "llm_dense_report_* support."
+        )
+    return batch_kwargs
 
 
 def create_babeldoc_config(settings: SettingsModel, file: Path) -> BabelDOCConfig:
@@ -813,6 +898,18 @@ async def do_translate_async_stream(
 
     try:
         async for event in translate_func():
+            if (
+                settings.basic.debug
+                and event["type"] == "finish"
+                and "translation_metrics" not in event
+            ):
+                translation_metrics = getattr(
+                    locals().get("babeldoc_config", None),
+                    "translation_metrics",
+                    None,
+                )
+                if translation_metrics:
+                    event["translation_metrics"] = translation_metrics
             yield event
             if settings.basic.debug:
                 logger.debug(event)

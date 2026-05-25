@@ -159,6 +159,34 @@ class TranslationSettings(BaseModel):
         default=DEFAULT_LLM_SHORT_TEXT_FALLBACK_MAX_INPUT_TOKENS,
         description="Accept safe short LLM outputs without fallback when input token count is at or below this threshold. Set 0 to disable.",
     )
+    llm_skip_table_like_fallback_lines: bool = Field(
+        default=True,
+        description="Skip conservative table-like fallback_line paragraphs before BabelDOC LLM batching.",
+    )
+    llm_accept_unchanged_finance_fragments: bool = Field(
+        default=True,
+        description="Accept unchanged safe finance/table fragments without same-as-input fallback.",
+    )
+    llm_checkpoint_resume_enabled: bool = Field(
+        default=True,
+        description="Enable BabelDOC paragraph-level checkpoint resume when a checkpoint directory is configured.",
+    )
+    llm_checkpoint_dir: str | None = Field(
+        default=None,
+        description="Optional BabelDOC paragraph checkpoint directory.",
+    )
+    llm_dense_report_batch_max_paragraphs: int | None = Field(
+        default=None,
+        description="Optional lower paragraph batch size for dense/table-heavy reports.",
+    )
+    llm_dense_report_min_table_like_fallback_lines: int = Field(
+        default=50,
+        description="Minimum table-like fallback_line count required before dense-report batching applies.",
+    )
+    llm_dense_report_min_table_like_ratio: float = Field(
+        default=0.25,
+        description="Minimum table-like fallback_line ratio required before dense-report batching applies.",
+    )
 
 
 class PDFSettings(BaseModel):
@@ -447,6 +475,21 @@ class SettingsModel(BaseModel):
         if self.translation.llm_short_text_fallback_max_input_tokens < 0:
             raise ValueError(
                 "llm_short_text_fallback_max_input_tokens must be greater than or equal to 0"
+            )
+        if (
+            self.translation.llm_dense_report_batch_max_paragraphs is not None
+            and self.translation.llm_dense_report_batch_max_paragraphs < 1
+        ):
+            raise ValueError(
+                "llm_dense_report_batch_max_paragraphs must be greater than 0"
+            )
+        if self.translation.llm_dense_report_min_table_like_fallback_lines < 0:
+            raise ValueError(
+                "llm_dense_report_min_table_like_fallback_lines must be greater than or equal to 0"
+            )
+        if not 0 <= self.translation.llm_dense_report_min_table_like_ratio <= 1:
+            raise ValueError(
+                "llm_dense_report_min_table_like_ratio must be between 0 and 1"
             )
 
         if self.report_interval < 0.05:

@@ -74,6 +74,13 @@ class TestTranslationSettings:
         assert settings.llm_batch_scope == "page"
         assert settings.llm_fallback_mode == "single"
         assert settings.llm_short_text_fallback_max_input_tokens == 0
+        assert settings.llm_skip_table_like_fallback_lines is True
+        assert settings.llm_accept_unchanged_finance_fragments is True
+        assert settings.llm_checkpoint_resume_enabled is True
+        assert settings.llm_checkpoint_dir is None
+        assert settings.llm_dense_report_batch_max_paragraphs is None
+        assert settings.llm_dense_report_min_table_like_fallback_lines == 50
+        assert settings.llm_dense_report_min_table_like_ratio == 0.25
 
     def test_custom_values(self, tmp_path):
         """Test setting custom values"""
@@ -90,6 +97,13 @@ class TestTranslationSettings:
             llm_batch_scope="document",
             llm_fallback_mode="batch_retry",
             llm_short_text_fallback_max_input_tokens=2,
+            llm_skip_table_like_fallback_lines=False,
+            llm_accept_unchanged_finance_fragments=False,
+            llm_checkpoint_resume_enabled=False,
+            llm_checkpoint_dir="/tmp/checkpoints",
+            llm_dense_report_batch_max_paragraphs=12,
+            llm_dense_report_min_table_like_fallback_lines=10,
+            llm_dense_report_min_table_like_ratio=0.5,
         )
         assert settings.min_text_length == 10
         assert settings.lang_in == "fr"
@@ -103,6 +117,13 @@ class TestTranslationSettings:
         assert settings.llm_batch_scope == "document"
         assert settings.llm_fallback_mode == "batch_retry"
         assert settings.llm_short_text_fallback_max_input_tokens == 2
+        assert settings.llm_skip_table_like_fallback_lines is False
+        assert settings.llm_accept_unchanged_finance_fragments is False
+        assert settings.llm_checkpoint_resume_enabled is False
+        assert settings.llm_checkpoint_dir == "/tmp/checkpoints"
+        assert settings.llm_dense_report_batch_max_paragraphs == 12
+        assert settings.llm_dense_report_min_table_like_fallback_lines == 10
+        assert settings.llm_dense_report_min_table_like_ratio == 0.5
 
     @pytest.mark.parametrize(
         ("translation", "message"),
@@ -130,6 +151,18 @@ class TestTranslationSettings:
             (
                 {"llm_short_text_fallback_max_input_tokens": -1},
                 "llm_short_text_fallback_max_input_tokens must be greater than or equal to 0",
+            ),
+            (
+                {"llm_dense_report_batch_max_paragraphs": 0},
+                "llm_dense_report_batch_max_paragraphs must be greater than 0",
+            ),
+            (
+                {"llm_dense_report_min_table_like_fallback_lines": -1},
+                "llm_dense_report_min_table_like_fallback_lines must be greater than or equal to 0",
+            ),
+            (
+                {"llm_dense_report_min_table_like_ratio": 1.5},
+                "llm_dense_report_min_table_like_ratio must be between 0 and 1",
             ),
         ],
     )

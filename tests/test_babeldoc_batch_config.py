@@ -29,9 +29,33 @@ class FakeBabelDOCConfigWithoutBatch:
             "llm_batch_scope",
             "llm_fallback_mode",
             "llm_short_text_fallback_max_input_tokens",
+            "llm_skip_table_like_fallback_lines",
+            "llm_accept_unchanged_finance_fragments",
+            "llm_checkpoint_resume_enabled",
+            "llm_checkpoint_dir",
+            "llm_dense_report_batch_max_paragraphs",
+            "llm_dense_report_min_table_like_fallback_lines",
+            "llm_dense_report_min_table_like_ratio",
         } & set(kwargs)
         if unexpected:
             raise AssertionError(f"unexpected LLM kwargs: {unexpected}")
+        self.kwargs = kwargs
+        self.__dict__.update(kwargs)
+
+    @staticmethod
+    def create_max_pages_per_part_split_strategy(max_pages_per_part: int):
+        return ("split", max_pages_per_part)
+
+
+class FakeBabelDOCConfigWithoutDense:
+    def __init__(self, **kwargs) -> None:
+        unexpected = {
+            "llm_dense_report_batch_max_paragraphs",
+            "llm_dense_report_min_table_like_fallback_lines",
+            "llm_dense_report_min_table_like_ratio",
+        } & set(kwargs)
+        if unexpected:
+            raise AssertionError(f"unexpected dense LLM kwargs: {unexpected}")
         self.kwargs = kwargs
         self.__dict__.update(kwargs)
 
@@ -49,6 +73,13 @@ def _settings(
     llm_batch_scope: str = "page",
     llm_fallback_mode: str = "single",
     llm_short_text_fallback_max_input_tokens: int = 0,
+    llm_skip_table_like_fallback_lines: bool = True,
+    llm_accept_unchanged_finance_fragments: bool = True,
+    llm_checkpoint_resume_enabled: bool = True,
+    llm_checkpoint_dir: str | None = None,
+    llm_dense_report_batch_max_paragraphs: int | None = None,
+    llm_dense_report_min_table_like_fallback_lines: int = 50,
+    llm_dense_report_min_table_like_ratio: float = 0.25,
 ) -> SettingsModel:
     engine_settings = OpenAICompatibleSettings(
         openai_compatible_model="local-codex-multimodal",
@@ -70,6 +101,21 @@ def _settings(
             llm_fallback_mode=llm_fallback_mode,
             llm_short_text_fallback_max_input_tokens=(
                 llm_short_text_fallback_max_input_tokens
+            ),
+            llm_skip_table_like_fallback_lines=llm_skip_table_like_fallback_lines,
+            llm_accept_unchanged_finance_fragments=(
+                llm_accept_unchanged_finance_fragments
+            ),
+            llm_checkpoint_resume_enabled=llm_checkpoint_resume_enabled,
+            llm_checkpoint_dir=llm_checkpoint_dir,
+            llm_dense_report_batch_max_paragraphs=(
+                llm_dense_report_batch_max_paragraphs
+            ),
+            llm_dense_report_min_table_like_fallback_lines=(
+                llm_dense_report_min_table_like_fallback_lines
+            ),
+            llm_dense_report_min_table_like_ratio=(
+                llm_dense_report_min_table_like_ratio
             ),
         ),
         pdf=PDFSettings(translate_table_text=False),
@@ -134,6 +180,56 @@ def test_create_babeldoc_config_forwards_llm_batch_options(
     assert config.llm_short_text_fallback_max_input_tokens == 2
 
 
+def test_create_babeldoc_config_forwards_table_skip_and_checkpoint_options(
+    tmp_path: Path, monkeypatch
+) -> None:
+    checkpoint_dir = tmp_path / "checkpoints"
+    settings = _settings(
+        tmp_path,
+        llm_skip_table_like_fallback_lines=False,
+        llm_accept_unchanged_finance_fragments=False,
+        llm_checkpoint_resume_enabled=False,
+        llm_checkpoint_dir=str(checkpoint_dir),
+        llm_dense_report_batch_max_paragraphs=12,
+        llm_dense_report_min_table_like_fallback_lines=10,
+        llm_dense_report_min_table_like_ratio=0.5,
+    )
+    _install_fake_translators(monkeypatch)
+    monkeypatch.setattr(high_level, "BabelDOCConfig", FakeBabelDOCConfig)
+
+    config = high_level.create_babeldoc_config(settings, tmp_path / "source.pdf")
+
+    assert config.llm_skip_table_like_fallback_lines is False
+    assert config.llm_accept_unchanged_finance_fragments is False
+    assert config.llm_checkpoint_resume_enabled is False
+    assert config.llm_checkpoint_dir == str(checkpoint_dir)
+    assert config.llm_dense_report_batch_max_paragraphs == 12
+    assert config.llm_dense_report_min_table_like_fallback_lines == 10
+    assert config.llm_dense_report_min_table_like_ratio == 0.5
+
+
+def test_create_babeldoc_config_forwards_table_resume_when_dense_unsupported_at_defaults(
+    tmp_path: Path, monkeypatch
+) -> None:
+    checkpoint_dir = tmp_path / "checkpoints"
+    settings = _settings(
+        tmp_path,
+        llm_checkpoint_dir=str(checkpoint_dir),
+    )
+    _install_fake_translators(monkeypatch)
+    monkeypatch.setattr(high_level, "BabelDOCConfig", FakeBabelDOCConfigWithoutDense)
+    monkeypatch.setattr(
+        high_level, "_babeldoc_config_supports_dense_report_options", lambda: False
+    )
+
+    config = high_level.create_babeldoc_config(settings, tmp_path / "source.pdf")
+
+    assert config.llm_checkpoint_dir == str(checkpoint_dir)
+    assert "llm_dense_report_batch_max_paragraphs" not in config.kwargs
+    assert "llm_dense_report_min_table_like_fallback_lines" not in config.kwargs
+    assert "llm_dense_report_min_table_like_ratio" not in config.kwargs
+
+
 def test_create_babeldoc_config_omits_default_batch_limits_when_babeldoc_lacks_support(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -149,6 +245,12 @@ def test_create_babeldoc_config_omits_default_batch_limits_when_babeldoc_lacks_s
     monkeypatch.setattr(
         high_level, "_babeldoc_config_supports_llm_concurrency_limit", lambda: False
     )
+    monkeypatch.setattr(
+        high_level, "_babeldoc_config_supports_table_resume_options", lambda: False
+    )
+    monkeypatch.setattr(
+        high_level, "_babeldoc_config_supports_dense_report_options", lambda: False
+    )
 
     config = high_level.create_babeldoc_config(settings, tmp_path / "source.pdf")
 
@@ -158,6 +260,13 @@ def test_create_babeldoc_config_omits_default_batch_limits_when_babeldoc_lacks_s
     assert "llm_batch_scope" not in config.kwargs
     assert "llm_fallback_mode" not in config.kwargs
     assert "llm_short_text_fallback_max_input_tokens" not in config.kwargs
+    assert "llm_skip_table_like_fallback_lines" not in config.kwargs
+    assert "llm_accept_unchanged_finance_fragments" not in config.kwargs
+    assert "llm_checkpoint_resume_enabled" not in config.kwargs
+    assert "llm_checkpoint_dir" not in config.kwargs
+    assert "llm_dense_report_batch_max_paragraphs" not in config.kwargs
+    assert "llm_dense_report_min_table_like_fallback_lines" not in config.kwargs
+    assert "llm_dense_report_min_table_like_ratio" not in config.kwargs
 
 
 def test_create_babeldoc_config_rejects_custom_batch_limits_without_babeldoc_support(
@@ -214,4 +323,38 @@ def test_create_babeldoc_config_rejects_concurrency_limit_without_babeldoc_suppo
     )
 
     with pytest.raises(ValueError, match="does not support LLM request concurrency"):
+        high_level.create_babeldoc_config(settings, tmp_path / "source.pdf")
+
+
+def test_create_babeldoc_config_rejects_custom_table_resume_without_babeldoc_support(
+    tmp_path: Path, monkeypatch
+) -> None:
+    settings = _settings(
+        tmp_path,
+        llm_skip_table_like_fallback_lines=False,
+    )
+    _install_fake_translators(monkeypatch)
+    monkeypatch.setattr(high_level, "BabelDOCConfig", FakeBabelDOCConfigWithoutBatch)
+    monkeypatch.setattr(
+        high_level, "_babeldoc_config_supports_table_resume_options", lambda: False
+    )
+
+    with pytest.raises(ValueError, match="does not support LLM table-skip/checkpoint"):
+        high_level.create_babeldoc_config(settings, tmp_path / "source.pdf")
+
+
+def test_create_babeldoc_config_rejects_custom_dense_batch_without_babeldoc_support(
+    tmp_path: Path, monkeypatch
+) -> None:
+    settings = _settings(
+        tmp_path,
+        llm_dense_report_batch_max_paragraphs=12,
+    )
+    _install_fake_translators(monkeypatch)
+    monkeypatch.setattr(high_level, "BabelDOCConfig", FakeBabelDOCConfigWithoutBatch)
+    monkeypatch.setattr(
+        high_level, "_babeldoc_config_supports_dense_report_options", lambda: False
+    )
+
+    with pytest.raises(ValueError, match="does not support LLM dense-report batch"):
         high_level.create_babeldoc_config(settings, tmp_path / "source.pdf")
