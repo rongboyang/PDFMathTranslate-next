@@ -70,6 +70,7 @@ class OpenAITranslator(BaseTranslator):
         self.enable_json_mode = (
             settings.translate_engine_settings.openai_enable_json_mode
         )
+        self._json_response_format_downgrade: str | None = None
         if self.enable_json_mode:
             self.add_cache_impact_parameters("enable_json_mode", self.enable_json_mode)
 
@@ -80,17 +81,8 @@ class OpenAITranslator(BaseTranslator):
         before_sleep=before_sleep_log(logger, logging.WARNING),
     )
     def do_translate(self, text, rate_limit_params: dict = None) -> str:
-        options = self.options.copy()
-        if (
-            self.enable_json_mode
-            and rate_limit_params
-            and rate_limit_params.get("request_json_mode", False)
-        ):
-            options["response_format"] = {"type": "json_object"}
-
-        response = self.client.chat.completions.create(
-            model=self.model,
-            **options,
+        response = self._create_chat_completion_with_json_downgrade(
+            options=self._request_options(rate_limit_params),
             messages=self.prompt(text),
         )
         try:
@@ -127,17 +119,8 @@ class OpenAITranslator(BaseTranslator):
     def do_llm_translate(self, text, rate_limit_params: dict = None):
         if text is None:
             return None
-        options = self.options.copy()
-        if (
-            self.enable_json_mode
-            and rate_limit_params
-            and rate_limit_params.get("request_json_mode", False)
-        ):
-            options["response_format"] = {"type": "json_object"}
-
-        response = self.client.chat.completions.create(
-            model=self.model,
-            **options,
+        response = self._create_chat_completion_with_json_downgrade(
+            options=self._request_options(rate_limit_params),
             messages=[
                 {
                     "role": "user",
@@ -169,3 +152,70 @@ class OpenAITranslator(BaseTranslator):
         message = response.choices[0].message.content.strip()
         message = self._remove_cot_content(message)
         return message
+
+    def _request_options(self, rate_limit_params: dict | None) -> dict:
+        options = self.options.copy()
+        if (
+            self.enable_json_mode
+            and rate_limit_params
+            and rate_limit_params.get("request_json_mode", False)
+        ):
+            response_format = self._json_response_format(rate_limit_params)
+            if response_format is not None:
+                options["response_format"] = response_format
+        return options
+
+    def _json_response_format(self, rate_limit_params: dict) -> dict | None:
+        if self._json_response_format_downgrade == "prompt_only":
+            return None
+        if self._json_response_format_downgrade == "json_object":
+            return {"type": "json_object"}
+        response_json_schema = rate_limit_params.get("response_json_schema")
+        if response_json_schema:
+            return {
+                "type": "json_schema",
+                "json_schema": response_json_schema,
+            }
+        return {"type": "json_object"}
+
+    def _create_chat_completion_with_json_downgrade(
+        self,
+        *,
+        options: dict,
+        messages: list[dict],
+    ):
+        request_options = options.copy()
+        while True:
+            try:
+                return self.client.chat.completions.create(
+                    model=self.model,
+                    **request_options,
+                    messages=messages,
+                )
+            except openai.BadRequestError as exc:
+                current_format = request_options.get("response_format")
+                if not self._is_response_format_bad_request(exc) or not current_format:
+                    raise
+                next_format = self._downgrade_json_response_format(current_format)
+                if next_format == current_format:
+                    raise
+                request_options = request_options.copy()
+                if next_format is None:
+                    request_options.pop("response_format", None)
+                    self._json_response_format_downgrade = "prompt_only"
+                else:
+                    request_options["response_format"] = next_format
+                    self._json_response_format_downgrade = str(next_format["type"])
+
+    def _downgrade_json_response_format(self, response_format: object) -> dict | None:
+        if not isinstance(response_format, dict):
+            return None
+        if response_format.get("type") == "json_schema":
+            return {"type": "json_object"}
+        if response_format.get("type") == "json_object":
+            return None
+        return response_format
+
+    def _is_response_format_bad_request(self, exc: openai.BadRequestError) -> bool:
+        message = str(getattr(exc, "message", "") or exc)
+        return "response_format" in message or "json_schema" in message

@@ -111,6 +111,23 @@ class SubprocessCrashError(TranslationError):
         return super().__str__()
 
 
+class SubprocessIdleTimeoutError(TranslationError):
+    """Error occurring when the subprocess stops emitting progress."""
+
+    def __init__(self, message, idle_timeout_seconds=None, last_progress_event=None):
+        super().__init__(message)
+        self.idle_timeout_seconds = idle_timeout_seconds
+        self.last_progress_event = last_progress_event
+
+    def __reduce__(self):
+        """Support for pickling the exception when passing between processes."""
+        return self.__class__, (
+            str(self),
+            self.idle_timeout_seconds,
+            self.last_progress_event,
+        )
+
+
 logger = logging.getLogger(__name__)
 
 BABELDOC_LLM_BATCH_LIMIT_FIELDS = {
@@ -354,9 +371,10 @@ def _translate_wrapper(
 async def _translate_in_subprocess(
     settings: SettingsModel,
     file: Path,
+    idle_timeout_seconds: float | None = None,
 ):
-    # 30 minutes timeout
-    cb = asynchronize.AsyncCallback(timeout=30 * 60)
+    # 30 minutes default timeout; callers may pass a shorter no-progress timeout.
+    cb = asynchronize.AsyncCallback(timeout=idle_timeout_seconds or 30 * 60)
 
     (pipe_progress_recv, pipe_progress_send) = multiprocessing.Pipe(duplex=False)
     (pipe_cancel_message_recv, pipe_cancel_message_send) = multiprocessing.Pipe(
@@ -440,6 +458,8 @@ async def _translate_in_subprocess(
     )
     translate_process.start()
     cancel_flag = False
+    idle_timeout_error = None
+    last_progress_event = None
     try:
         async for event in cb:
             # Check for errors before yielding events
@@ -447,7 +467,33 @@ async def _translate_in_subprocess(
                 # Let AsyncCallback.__anext__ raise the error
                 # This will break out of the loop
                 break
-            yield event.args[0]
+            last_progress_event = event.args[0]
+            yield last_progress_event
+    except asyncio.TimeoutError as exc:
+        cancel_flag = True
+        last_progress_suffix = ""
+        if isinstance(last_progress_event, dict):
+            stage = last_progress_event.get("stage")
+            message = last_progress_event.get("message")
+            stage_current = last_progress_event.get("stage_current")
+            stage_total = last_progress_event.get("stage_total")
+            details = []
+            if stage:
+                details.append(f"stage={stage}")
+            if stage_current is not None and stage_total is not None:
+                details.append(f"progress={stage_current}/{stage_total}")
+            if message:
+                details.append(f"message={message}")
+            if details:
+                last_progress_suffix = f" (last progress: {', '.join(details)})"
+        idle_timeout_error = SubprocessIdleTimeoutError(
+            f"Translation subprocess emitted no progress for {idle_timeout_seconds} seconds"
+            f"{last_progress_suffix}",
+            idle_timeout_seconds=idle_timeout_seconds,
+            last_progress_event=last_progress_event,
+        )
+        logger.error("%s", idle_timeout_error)
+        raise idle_timeout_error from exc
     except asyncio.CancelledError:
         cancel_flag = True
         logger.info("Process Translation cancelled")
@@ -516,7 +562,7 @@ async def _translate_in_subprocess(
             logger.debug(f"Failed to close logger_queue: {e}")
 
         logger.debug("translate process exit code: %s", translate_process.exitcode)
-        if not cancel_flag:
+        if not cancel_flag and idle_timeout_error is None:
             # Check if the process crashed but no error was captured through IPC
             if translate_process.exitcode not in (0, None) and not cb.has_error():
                 error = SubprocessCrashError(
@@ -732,7 +778,9 @@ def create_babeldoc_config(settings: SettingsModel, file: Path) -> BabelDOCConfi
 
 
 async def do_translate_async_stream(
-    settings: SettingsModel, file: Path | str
+    settings: SettingsModel,
+    file: Path | str,
+    idle_timeout_seconds: float | None = None,
 ) -> AsyncGenerator[dict, None]:
     settings.validate_settings()
     if isinstance(file, str):
@@ -749,7 +797,12 @@ async def do_translate_async_stream(
         raise FileNotFoundError(f"file {file} not found")
 
     # 开始翻译
-    translate_func = partial(_translate_in_subprocess, settings, file)
+    translate_func = partial(
+        _translate_in_subprocess,
+        settings,
+        file,
+        idle_timeout_seconds=idle_timeout_seconds,
+    )
 
     if settings.basic.debug:
         babeldoc_config = create_babeldoc_config(settings, file)
