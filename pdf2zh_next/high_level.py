@@ -224,6 +224,13 @@ def _translate_wrapper(
                         )
                         pipe_progress_send.send(error)
                         break
+                    translation_metrics = getattr(
+                        config,
+                        "translation_metrics",
+                        None,
+                    )
+                    if translation_metrics and "translation_metrics" not in event:
+                        event["translation_metrics"] = translation_metrics
                     # Send normal progress events as before
                     if event["type"] == "finish":
                         # Extract token usage
@@ -312,13 +319,6 @@ def _translate_wrapper(
                             ]
 
                         event["token_usage"] = token_usage
-                        translation_metrics = getattr(
-                            config,
-                            "translation_metrics",
-                            None,
-                        )
-                        if translation_metrics:
-                            event["translation_metrics"] = translation_metrics
                         pipe_progress_send.send(event)
                         break
                     pipe_progress_send.send(event)
@@ -495,6 +495,26 @@ async def _translate_in_subprocess(
             message = last_progress_event.get("message")
             stage_current = last_progress_event.get("stage_current")
             stage_total = last_progress_event.get("stage_total")
+            request_context = last_progress_event.get("llm_request_context")
+            if isinstance(request_context, dict):
+                request_context = {
+                    **request_context,
+                    "elapsed_seconds": idle_timeout_seconds,
+                }
+                last_progress_event = {
+                    **last_progress_event,
+                    "llm_request_context": request_context,
+                }
+                metrics = last_progress_event.get("translation_metrics")
+                if isinstance(metrics, dict):
+                    metrics = dict(metrics)
+                    active_request = metrics.get("active_request")
+                    if isinstance(active_request, dict):
+                        metrics["active_request"] = {
+                            **active_request,
+                            "elapsed_seconds": idle_timeout_seconds,
+                        }
+                    last_progress_event["translation_metrics"] = metrics
             details = []
             if stage:
                 details.append(f"stage={stage}")
@@ -502,6 +522,16 @@ async def _translate_in_subprocess(
                 details.append(f"progress={stage_current}/{stage_total}")
             if message:
                 details.append(f"message={message}")
+            if isinstance(request_context, dict):
+                batch_id = request_context.get("batch_id")
+                call_reason = request_context.get("call_reason")
+                paragraphs = request_context.get("paragraphs")
+                elapsed = request_context.get("elapsed_seconds")
+                details.append(
+                    "llm_request="
+                    f"batch={batch_id}, mode={call_reason}, "
+                    f"paragraphs={paragraphs}, elapsed={elapsed}s"
+                )
             if details:
                 last_progress_suffix = f" (last progress: {', '.join(details)})"
         idle_timeout_error = SubprocessIdleTimeoutError(
