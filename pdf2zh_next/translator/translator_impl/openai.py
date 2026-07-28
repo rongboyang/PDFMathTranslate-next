@@ -1,4 +1,6 @@
 import logging
+import threading
+import time
 
 import httpx
 import openai
@@ -48,6 +50,11 @@ class OpenAITranslator(BaseTranslator):
             settings.translate_engine_settings.openai_send_reasoning_effort
         )
         self.extra_body = settings.translate_engine_settings._openai_extra_body
+        self.translation_file_id = settings.translation_file_id
+        self.translation_run_id = settings.translation_run_id
+        self.model_fleet_request_kind = settings.model_fleet_request_kind
+        self._request_lock = threading.Lock()
+        self._request_index = 0
 
         if self.send_temperature and self.temperature:
             self.add_cache_impact_parameters("temperature", self.temperature)
@@ -155,6 +162,20 @@ class OpenAITranslator(BaseTranslator):
 
     def _request_options(self, rate_limit_params: dict | None) -> dict:
         options = self.options.copy()
+        batch_id = (rate_limit_params or {}).get("batch_id")
+        request_kind = getattr(self, "model_fleet_request_kind", None)
+        translation_run_id = getattr(self, "translation_run_id", None)
+        headers = {}
+        if request_kind:
+            headers["X-Model-Fleet-Request-Kind"] = request_kind
+        if translation_run_id:
+            headers["X-Translation-Run-ID"] = translation_run_id
+            if batch_id is not None:
+                headers["X-Request-ID"] = (
+                    f"tftr-{translation_run_id}-{batch_id}"
+                )
+        if headers:
+            options["extra_headers"] = headers
         if (
             self.enable_json_mode
             and rate_limit_params
@@ -186,13 +207,44 @@ class OpenAITranslator(BaseTranslator):
     ):
         request_options = options.copy()
         while True:
+            request_lock = getattr(self, "_request_lock", None)
+            if request_lock is None:
+                request_lock = self._request_lock = threading.Lock()
+                self._request_index = 0
+            with request_lock:
+                self._request_index += 1
+                request_index = self._request_index
+            headers = request_options.get("extra_headers", {})
+            request_id = headers.get("X-Request-ID", "")
+            started_at = time.monotonic()
+            logger.info(
+                "openai_translator_request_started model=%s request_index=%s "
+                "file_id=%s translation_run_id=%s request_id=%s",
+                self.model,
+                request_index,
+                getattr(self, "translation_file_id", None) or "",
+                getattr(self, "translation_run_id", None) or "",
+                request_id,
+            )
             try:
-                return self.client.chat.completions.create(
+                response = self.client.chat.completions.create(
                     model=self.model,
                     **request_options,
                     messages=messages,
                 )
             except openai.BadRequestError as exc:
+                logger.warning(
+                    "openai_translator_request_failed model=%s request_index=%s "
+                    "file_id=%s translation_run_id=%s request_id=%s "
+                    "elapsed_ms=%s error_type=%s",
+                    self.model,
+                    request_index,
+                    getattr(self, "translation_file_id", None) or "",
+                    getattr(self, "translation_run_id", None) or "",
+                    request_id,
+                    round((time.monotonic() - started_at) * 1000),
+                    type(exc).__name__,
+                )
                 current_format = request_options.get("response_format")
                 if not self._is_response_format_bad_request(exc) or not current_format:
                     raise
@@ -206,6 +258,32 @@ class OpenAITranslator(BaseTranslator):
                 else:
                     request_options["response_format"] = next_format
                     self._json_response_format_downgrade = str(next_format["type"])
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "openai_translator_request_failed model=%s request_index=%s "
+                    "file_id=%s translation_run_id=%s request_id=%s "
+                    "elapsed_ms=%s error_type=%s",
+                    self.model,
+                    request_index,
+                    getattr(self, "translation_file_id", None) or "",
+                    getattr(self, "translation_run_id", None) or "",
+                    request_id,
+                    round((time.monotonic() - started_at) * 1000),
+                    type(exc).__name__,
+                )
+                raise
+            logger.info(
+                "openai_translator_request_finished model=%s request_index=%s "
+                "file_id=%s translation_run_id=%s request_id=%s elapsed_ms=%s",
+                self.model,
+                request_index,
+                getattr(self, "translation_file_id", None) or "",
+                getattr(self, "translation_run_id", None) or "",
+                request_id,
+                round((time.monotonic() - started_at) * 1000),
+            )
+            return response
 
     def _downgrade_json_response_format(self, response_format: object) -> dict | None:
         if not isinstance(response_format, dict):

@@ -276,6 +276,18 @@ class PDFSettings(BaseModel):
 class SettingsModel(BaseModel):
     """Main settings class that combines all sub-settings"""
 
+    translation_file_id: str | None = Field(
+        default=None,
+        description="Opaque caller-owned file identifier for request attribution.",
+    )
+    translation_run_id: str | None = Field(
+        default=None,
+        description="Opaque caller-owned translation run identifier.",
+    )
+    model_fleet_request_kind: str | None = Field(
+        default=None,
+        description="Optional model-fleet traffic class for translated requests.",
+    )
     config_file: str | None = Field(
         default=None, description="Path to the configuration file"
     )
