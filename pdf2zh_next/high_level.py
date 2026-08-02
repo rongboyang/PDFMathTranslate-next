@@ -546,6 +546,10 @@ async def _translate_in_subprocess(
         cancel_flag = True
         logger.info("Process Translation cancelled")
         raise
+    except GeneratorExit:
+        cancel_flag = True
+        logger.debug("Process Translation generator closed")
+        raise
     except KeyboardInterrupt:
         logger.info("KeyboardInterrupt received in main process")
     finally:

@@ -1,7 +1,6 @@
 import asyncio
 
 import pytest
-
 from pdf2zh_next.high_level import SubprocessIdleTimeoutError
 from pdf2zh_next.high_level import _translate_in_subprocess
 
@@ -55,6 +54,27 @@ def test_translate_in_subprocess_idle_timeout_terminates_child(monkeypatch):
 
     with pytest.raises(SubprocessIdleTimeoutError):
         asyncio.run(run_translation())
+
+    assert FakeProcess.instances
+    assert FakeProcess.instances[0].terminated is True
+
+
+def test_translate_in_subprocess_closing_after_progress_does_not_raise_crash(
+    monkeypatch,
+):
+    FakeProcess.instances.clear()
+    monkeypatch.setattr("pdf2zh_next.high_level.multiprocessing.Process", FakeProcess)
+    monkeypatch.setattr(
+        "pdf2zh_next.high_level.asynchronize.AsyncCallback", SingleEventCallback
+    )
+
+    async def close_after_progress():
+        events = _translate_in_subprocess(FakeSettings(), __file__)
+        event = await anext(events)
+        assert event == SingleEventCallback.event_payload
+        await events.aclose()
+
+    asyncio.run(close_after_progress())
 
     assert FakeProcess.instances
     assert FakeProcess.instances[0].terminated is True
