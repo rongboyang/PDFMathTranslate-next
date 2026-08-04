@@ -10,11 +10,23 @@ from pdf2zh_next.translator.base_rate_limiter import BaseRateLimiter
 from pdf2zh_next.translator.base_translator import BaseTranslator
 from tenacity import before_sleep_log
 from tenacity import retry
-from tenacity import retry_if_exception_type
+from tenacity import retry_if_exception
 from tenacity import stop_after_attempt
 from tenacity import wait_exponential
 
 logger = logging.getLogger(__name__)
+
+_TRANSIENT_STATUS_CODES = (500, 502, 503, 504)
+
+
+def _is_transient_translation_error(exc: BaseException) -> bool:
+    if isinstance(exc, openai.RateLimitError):
+        return True
+    if isinstance(exc, openai.APIConnectionError):
+        return True
+    if isinstance(exc, openai.APIStatusError):
+        return exc.status_code in _TRANSIENT_STATUS_CODES
+    return False
 
 
 class OpenAITranslator(BaseTranslator):
@@ -82,7 +94,7 @@ class OpenAITranslator(BaseTranslator):
             self.add_cache_impact_parameters("enable_json_mode", self.enable_json_mode)
 
     @retry(
-        retry=retry_if_exception_type(openai.RateLimitError),
+        retry=retry_if_exception(_is_transient_translation_error),
         stop=stop_after_attempt(100),
         wait=wait_exponential(multiplier=1, min=1, max=15),
         before_sleep=before_sleep_log(logger, logging.WARNING),
@@ -118,7 +130,7 @@ class OpenAITranslator(BaseTranslator):
         return message
 
     @retry(
-        retry=retry_if_exception_type(openai.RateLimitError),
+        retry=retry_if_exception(_is_transient_translation_error),
         stop=stop_after_attempt(100),
         wait=wait_exponential(multiplier=1, min=1, max=15),
         before_sleep=before_sleep_log(logger, logging.WARNING),
