@@ -161,6 +161,25 @@ def test_create_babeldoc_config_forwards_llm_concurrency_limit(
     assert config.llm_max_concurrent_requests == 1
 
 
+def test_create_babeldoc_config_uses_configured_rpc_doclayout(
+    tmp_path: Path, monkeypatch
+) -> None:
+    settings = _settings(tmp_path)
+    settings.translation.rpc_doclayout = "http://127.0.0.1:8797"
+    rpc_model = object()
+    _install_fake_translators(monkeypatch)
+    monkeypatch.setattr(high_level, "BabelDOCConfig", FakeBabelDOCConfig)
+    monkeypatch.setattr(
+        high_level,
+        "_create_rpc_doc_layout_model",
+        lambda host: rpc_model if host == "http://127.0.0.1:8797" else None,
+    )
+
+    config = high_level.create_babeldoc_config(settings, tmp_path / "source.pdf")
+
+    assert config.doc_layout_model is rpc_model
+
+
 def test_create_babeldoc_config_forwards_llm_batch_options(
     tmp_path: Path, monkeypatch
 ) -> None:

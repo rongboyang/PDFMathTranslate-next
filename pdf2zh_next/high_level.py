@@ -672,6 +672,12 @@ def _babeldoc_config_supports_dense_report_options() -> bool:
     return _babeldoc_config_supports_parameters(BABELDOC_LLM_DENSE_REPORT_OPTION_FIELDS)
 
 
+def _create_rpc_doc_layout_model(host: str) -> object:
+    from babeldoc.docvision.rpc_doclayout import RpcDocLayoutModel
+
+    return RpcDocLayoutModel.from_host(host)
+
+
 def _babeldoc_llm_kwargs(settings: SettingsModel) -> dict[str, object]:
     kwargs = {
         "llm_batch_max_source_tokens": settings.translation.llm_batch_max_source_tokens,
@@ -843,12 +849,18 @@ def create_babeldoc_config(settings: SettingsModel, file: Path) -> BabelDOCConfi
 
         table_model = RapidOCRModel()
 
+    doc_layout_model = None
+    if settings.translation.rpc_doclayout:
+        doc_layout_model = _create_rpc_doc_layout_model(
+            settings.translation.rpc_doclayout
+        )
+
     babeldoc_config = BabelDOCConfig(
         input_file=file,
         font=None,
         pages=settings.pdf.pages,
         output_dir=settings.translation.output,
-        doc_layout_model=None,
+        doc_layout_model=doc_layout_model,
         translator=translator,
         debug=settings.basic.debug,
         lang_in=settings.translation.lang_in,
